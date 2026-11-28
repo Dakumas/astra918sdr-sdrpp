@@ -231,6 +231,9 @@ std::vector<uint32_t> preset_bandwidths(uint32_t rate) {
     return {5000};
   case 24000:
     return {5000, 10000};
+  // USB 60 ksps režimas (2× decimacija firmware'e, 100 kHz IF lustre).
+  case 60000:
+    return {10000, 20000};
   case 48000:
     return {10000, 20000};
   case 96000:

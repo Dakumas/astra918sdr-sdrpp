@@ -151,11 +151,16 @@ class Source : public ModuleManager::Instance {
     std::atomic<uint64_t> host_drops{0};
     std::atomic<bool> reader_stop{true};
     std::thread reader;
-    std::string reader_error; // protected by mutex
+    std::thread second_reader;
+    std::mutex second_mutex;
+    std::deque<cmx::Bytes> second_chunks; // protected by second_mutex
+    std::string reader_error;              // protected by mutex
     auto stop_reader = [&] {
       reader_stop = true;
       if (reader.joinable())
         reader.join();
+      if (second_reader.joinable())
+        second_reader.join();
     };
     auto start_reader = [&] {
       reader_stop = false;
@@ -163,21 +168,66 @@ class Source : public ModuleManager::Instance {
         std::lock_guard<std::mutex> lock(mutex);
         reader_error.clear();
       }
-      // Only this thread reads the I/Q endpoint. The control owner keeps the
-      // Device alive until join, and owns all accesses to its state snapshot.
+      {
+        std::lock_guard<std::mutex> lock(second_mutex);
+        second_chunks.clear();
+      }
+      // Antrasis I/Q endpointas (0x86): atskira gija, kad abu USB srautai būtų
+      // aktyvūs vienu metu. Firmware siunčia kadrus pakaitomis pagal poros
+      // numerį (0x85 — lyginiai, 0x86 — nelyginiai), todėl ši gija tik sukaupia
+      // baitus, o eilę sudeda pagrindinė gija (`cmx::Merger`).
+      if (device && device->has_second_iq()) {
+        second_reader = std::thread([&, active = device.get()] {
+          try {
+            while (!reader_stop && !quitting) {
+              auto bytes = active->read_iq_second();
+              if (bytes.empty())
+                continue;
+              std::lock_guard<std::mutex> lock(second_mutex);
+              second_chunks.push_back(std::move(bytes));
+              while (second_chunks.size() > 64)
+                second_chunks.pop_front();
+            }
+          } catch (const std::exception &e) {
+            std::lock_guard<std::mutex> lock(mutex);
+            reader_error = std::string("second I/Q: ") + e.what();
+            wake.notify_all();
+          }
+        });
+      }
+      // Only this thread reads the primary I/Q endpoint. The control owner
+      // keeps the Device alive until join, and owns all accesses to its state
+      // snapshot.
       reader = std::thread([&, active = device.get()] {
         cmx::AstraDecoder decoder;
+        cmx::AstraDecoder decoder_b;
+        cmx::Merger merger;
         auto last_data = Clock::now();
         try {
           while (!reader_stop && !quitting) {
             auto bytes = active->read_iq();
             if (reader_stop || quitting)
               break;
+            std::deque<cmx::IqBlock> ready;
             if (!bytes.empty()) {
               last_data = Clock::now();
-              auto frames = decoder.feed(bytes);
+              for (auto &block : decoder.feed(bytes))
+                merger.push(std::move(block), ready);
+            }
+            // Antrojo endpointo baitai surenkami ir sudedami pagal poros numerį.
+            std::deque<cmx::Bytes> incoming;
+            {
+              std::lock_guard<std::mutex> lock(second_mutex);
+              incoming.swap(second_chunks);
+            }
+            for (auto &chunk : incoming) {
+              last_data = Clock::now();
+              for (auto &block : decoder_b.feed(chunk))
+                merger.push(std::move(block), ready);
+            }
+            if (!ready.empty()) {
               std::lock_guard<std::mutex> lock(mutex);
-              for (auto &frame : frames) {
+              for (auto &frame : ready) {
                 samples += frame.samples.size();
                 if (blocks.size() >= 128) {
                   // A new generation waits for the GUI to adopt its tuning.
@@ -481,7 +531,7 @@ class Source : public ModuleManager::Instance {
   void start() {
     // Another source module's post-init hook can overwrite the selected
     // source's DSP rate. Restore the receiver's rate when Play is pressed.
-    core::setInputSampleRate(120000);
+    core::setInputSampleRate(cmx::iq_rate);
     enqueue({Request::Start, 0, {}, simulator ? address : serial, simulator});
   }
   void stop() {
@@ -634,13 +684,14 @@ class Source : public ModuleManager::Instance {
       set(cmx::Retry);
     ImGui::Text("FW revision %u; %s", s.revision,
                 s.saved_revision == s.revision ? "saved" : "unsaved");
-    ImGui::TextWrapped("I/Q: 120 ksps; USB audio: 12 kHz mono");
+    ImGui::TextWrapped("I/Q: 60 ksps (2x decimated); USB audio: 12 kHz mono");
     ImGui::TextWrapped("IQ drops %u; capture %u; USB %u", s.dropped,
                        s.capture_faults, s.usb_faults);
     ImGui::TextWrapped("Audio underruns %u; overruns %u; stalls %u",
                        s.audio_under, s.audio_over, s.audio_stalls);
-    ImGui::TextWrapped("120 kHz sample span; the receiver filters roll off "
-                       "near the edges. Last receiver error: %u (%s)",
+    ImGui::TextWrapped("60 kHz sample span (2x decimated from 120 ksps); the "
+                       "receiver filters roll off near the edges. Last receiver"
+                       " error: %u (%s)",
                        s.error, firmware_error_name(s.error));
     ImGui::Separator();
   }
@@ -679,7 +730,7 @@ public:
     io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
     static dsp::stream<dsp::complex_t> dummy;
     sigpath::iqFrontEnd.init(
-        &dummy, 120000, false, 1, false, 1024, 20, IQFrontEnd::BLACKMAN,
+        &dummy, cmx::iq_rate, false, 1, false, 1024, 20, IQFrontEnd::BLACKMAN,
         [](void *) -> float * {
           static float buffer[1024];
           return buffer;
@@ -692,8 +743,8 @@ public:
         "Other test", ImGui::WaterfallVFO::REF_CENTER, 20000, 3000, 12000, 300,
         5000, false);
     gui::waterfall.selectedVFO = "Astra test";
-    gui::waterfall.setBandwidth(120000);
-    gui::waterfall.setViewBandwidth(120000);
+    gui::waterfall.setBandwidth(cmx::iq_rate);
+    gui::waterfall.setViewBandwidth(cmx::iq_rate);
     int result = 0;
     {
       Source s("offline lifecycle");
@@ -762,7 +813,7 @@ public:
         const auto panel = menu_text();
         const auto offset = panel.find("Firmware USB audio offset");
         const auto revision = panel.find("FW revision");
-        const auto rate = panel.find("I/Q: 120 ksps");
+        const auto rate = panel.find("I/Q: 60 ksps");
         if (panel.find("Transceiver serial number") != std::string::npos ||
             panel.find("Refresh") != std::string::npos ||
             panel.find("adopted transceiver settings") != std::string::npos ||
@@ -937,7 +988,7 @@ public:
       auto &s = *static_cast<Source *>(p);
       s.selected = true;
       s.ui_initialized = false;
-      core::setInputSampleRate(120000);
+      core::setInputSampleRate(cmx::iq_rate);
     };
     handler.deselectHandler = [](void *p) {
       auto &s = *static_cast<Source *>(p);

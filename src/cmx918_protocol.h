@@ -8,8 +8,18 @@ namespace cmx {
 using Bytes = std::vector<uint8_t>;
 constexpr uint16_t vid = 0xc0de, pid = 0x091a;
 constexpr int interface_number = 4;
-constexpr uint8_t command_ep = 3, reply_ep = 0x84, iq_ep = 0x85;
+constexpr uint8_t command_ep = 3, reply_ep = 0x84, iq_ep = 0x85, iq_ep_b = 0x86;
 constexpr size_t record_size = 256;
+/// I/Q kadro geometrija (sutarta su firmware; žr. `astra::IQ_*`).
+///
+/// KODĖL 60 ksps / 256 ėminiai: 120 ksps × 4 B = 480 kB/s, o matuotos šio USB
+/// kelio lubos ~500 kB/s (120 kHz srautas tekdavo su praradimais, o SDR++ garsas
+/// „tratėjo"). Firmware decimuoja 2× ir siunčia du endpointus (0x85, 0x86)
+/// pakaitomis pagal poros numerį.
+constexpr uint32_t iq_rate = 60000;
+constexpr size_t iq_header = 64;
+constexpr size_t iq_samples = 256;
+constexpr size_t iq_frame = iq_header + iq_samples * 4;
 enum Command : uint8_t {
   Version = 0x10,
   Info = 0x11,

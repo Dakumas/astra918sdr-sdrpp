@@ -24,5 +24,8 @@ public:
   void start();
   void stop();
   Bytes read_iq();
+  /// Antrasis I/Q srautas (USB endpoint 0x86); be jo — tuščias rinkinys.
+  Bytes read_iq_second();
+  bool has_second_iq() const;
 };
 } // namespace cmx

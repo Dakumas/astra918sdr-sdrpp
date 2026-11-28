@@ -85,10 +85,23 @@ void Device::stop() {
   // Caller joins its I/Q reader first. STOP may leave a partial old frame in
   // the host and device queues. Drain to a quiet interval before parser reset.
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-  while (!transport->read_iq(16384, 30).empty()) {
+  while (!transport->read_iq(iq_frame, 30).empty()) {
     if (std::chrono::steady_clock::now() >= deadline)
       throw std::runtime_error("I/Q did not quiesce after STOP; reconnect");
   }
+  if (transport->has_second_iq()) {
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (!transport->read_iq_second(iq_frame, 30).empty()) {
+      if (std::chrono::steady_clock::now() >= deadline)
+        throw std::runtime_error("Second I/Q did not quiesce; reconnect");
+    }
+  }
 }
-Bytes Device::read_iq() { return transport->read_iq(16384, 100); }
+/// Vieno kadro dydis: prašome lygiai `iq_frame`, kad kiekvienas skaitymas
+/// grąžintų po vieną kadrą (o ne 16 kB pliūpsnį — tada eilė vėluotų 130 ms).
+Bytes Device::read_iq() { return transport->read_iq(iq_frame, 100); }
+Bytes Device::read_iq_second() {
+  return transport->read_iq_second(iq_frame, 100);
+}
+bool Device::has_second_iq() const { return transport->has_second_iq(); }
 } // namespace cmx

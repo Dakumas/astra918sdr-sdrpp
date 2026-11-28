@@ -119,6 +119,10 @@ public:
     return read(reply_ep, n, t);
   }
   Bytes read_iq(size_t n, unsigned t) override { return read(iq_ep, n, t); }
+  Bytes read_iq_second(size_t n, unsigned t) override {
+    return read(iq_ep_b, n, t);
+  }
+  bool has_second_iq() const override { return true; }
 };
 } // namespace
 std::vector<DeviceInfo> enumerate_usb() {
