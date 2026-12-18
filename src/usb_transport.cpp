@@ -122,7 +122,11 @@ public:
   Bytes read_iq_second(size_t n, unsigned t) override {
     return read(iq_ep_b, n, t);
   }
+  Bytes read_iq_third(size_t n, unsigned t) override {
+    return read(iq_ep_c, n, t);
+  }
   bool has_second_iq() const override { return true; }
+  bool has_third_iq() const override { return true; }
 };
 } // namespace
 std::vector<DeviceInfo> enumerate_usb() {

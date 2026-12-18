@@ -9,15 +9,22 @@ struct Transport {
   virtual void write_control(const Bytes &) = 0;
   virtual Bytes read_control(size_t maximum, unsigned timeout_ms) = 0;
   virtual Bytes read_iq(size_t maximum, unsigned timeout_ms) = 0;
-  /// Antrasis I/Q endpointas (0x86). TCP simuliatorius jo neturi — tada
+  /// Antrasis I/Q endpointas (0x86). TCP simuliatorius jo neturi -- tada
   /// grąžinamas tuščias rinkinys.
   virtual Bytes read_iq_second(size_t maximum, unsigned timeout_ms) {
     (void)maximum;
     (void)timeout_ms;
     return {};
   }
-  /// Ar įrenginys turi du I/Q srautus (USB); simuliatorius — ne.
+  /// Treciasis I/Q endpointas (0x87) -- 120k int16 su 3 EP.
+  virtual Bytes read_iq_third(size_t maximum, unsigned timeout_ms) {
+    (void)maximum;
+    (void)timeout_ms;
+    return {};
+  }
+  /// Ar irenginys turi du (tris) I/Q srautus (USB); simuliatorius -- ne.
   virtual bool has_second_iq() const { return false; }
+  virtual bool has_third_iq() const { return false; }
 };
 struct DeviceInfo {
   std::string serial, label;

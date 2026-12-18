@@ -152,8 +152,11 @@ class Source : public ModuleManager::Instance {
     std::atomic<bool> reader_stop{true};
     std::thread reader;
     std::thread second_reader;
+    std::thread third_reader;
     std::mutex second_mutex;
     std::deque<cmx::Bytes> second_chunks; // protected by second_mutex
+    std::mutex third_mutex;
+    std::deque<cmx::Bytes> third_chunks; // protected by third_mutex
     std::string reader_error;              // protected by mutex
     auto stop_reader = [&] {
       reader_stop = true;
@@ -161,6 +164,8 @@ class Source : public ModuleManager::Instance {
         reader.join();
       if (second_reader.joinable())
         second_reader.join();
+      if (third_reader.joinable())
+        third_reader.join();
     };
     auto start_reader = [&] {
       reader_stop = false;
@@ -171,6 +176,10 @@ class Source : public ModuleManager::Instance {
       {
         std::lock_guard<std::mutex> lock(second_mutex);
         second_chunks.clear();
+      }
+      {
+        std::lock_guard<std::mutex> lock(third_mutex);
+        third_chunks.clear();
       }
       // Antrasis I/Q endpointas (0x86): atskira gija, kad abu USB srautai būtų
       // aktyvūs vienu metu. Firmware siunčia kadrus pakaitomis pagal poros
@@ -195,12 +204,32 @@ class Source : public ModuleManager::Instance {
           }
         });
       }
+      if (device && device->has_third_iq()) {
+        third_reader = std::thread([&, active = device.get()] {
+          try {
+            while (!reader_stop && !quitting) {
+              auto bytes = active->read_iq_third();
+              if (bytes.empty())
+                continue;
+              std::lock_guard<std::mutex> lock(third_mutex);
+              third_chunks.push_back(std::move(bytes));
+              while (third_chunks.size() > 64)
+                third_chunks.pop_front();
+            }
+          } catch (const std::exception &e) {
+            std::lock_guard<std::mutex> lock(mutex);
+            reader_error = std::string("third I/Q: ") + e.what();
+            wake.notify_all();
+          }
+        });
+      }
       // Only this thread reads the primary I/Q endpoint. The control owner
       // keeps the Device alive until join, and owns all accesses to its state
       // snapshot.
       reader = std::thread([&, active = device.get()] {
         cmx::AstraDecoder decoder;
         cmx::AstraDecoder decoder_b;
+        cmx::AstraDecoder decoder_c;
         cmx::Merger merger;
         auto last_data = Clock::now();
         try {
@@ -223,6 +252,17 @@ class Source : public ModuleManager::Instance {
             for (auto &chunk : incoming) {
               last_data = Clock::now();
               for (auto &block : decoder_b.feed(chunk))
+                merger.push(std::move(block), ready);
+            }
+            // Third endpoint (0x87) chunks, same merger by sequence number.
+            std::deque<cmx::Bytes> incoming_c;
+            {
+              std::lock_guard<std::mutex> lock(third_mutex);
+              incoming_c.swap(third_chunks);
+            }
+            for (auto &chunk : incoming_c) {
+              last_data = Clock::now();
+              for (auto &block : decoder_c.feed(chunk))
                 merger.push(std::move(block), ready);
             }
             if (!ready.empty()) {
@@ -684,14 +724,14 @@ class Source : public ModuleManager::Instance {
       set(cmx::Retry);
     ImGui::Text("FW revision %u; %s", s.revision,
                 s.saved_revision == s.revision ? "saved" : "unsaved");
-    ImGui::TextWrapped("I/Q: 60 ksps (2x decimated); USB audio: 12 kHz mono");
+    ImGui::TextWrapped("I/Q: 120 ksps, 3 USB EPs, int16 512-sample frames; USB audio: 12 kHz mono");
     ImGui::TextWrapped("IQ drops %u; capture %u; USB %u", s.dropped,
                        s.capture_faults, s.usb_faults);
     ImGui::TextWrapped("Audio underruns %u; overruns %u; stalls %u",
                        s.audio_under, s.audio_over, s.audio_stalls);
-    ImGui::TextWrapped("60 kHz sample span (2x decimated from 120 ksps); the "
-                       "receiver filters roll off near the edges. Last receiver"
-                       " error: %u (%s)",
+    ImGui::TextWrapped("120 kHz sample span (+-60 kHz; firmware channel filter "
+                       "100 kHz -> +-50 kHz useful); the receiver filters roll off "
+                       "near the edges. Last receiver error: %u (%s)",
                        s.error, firmware_error_name(s.error));
     ImGui::Separator();
   }
@@ -813,7 +853,7 @@ public:
         const auto panel = menu_text();
         const auto offset = panel.find("Firmware USB audio offset");
         const auto revision = panel.find("FW revision");
-        const auto rate = panel.find("I/Q: 60 ksps");
+        const auto rate = panel.find("I/Q: 120 ksps");
         if (panel.find("Transceiver serial number") != std::string::npos ||
             panel.find("Refresh") != std::string::npos ||
             panel.find("adopted transceiver settings") != std::string::npos ||

@@ -24,8 +24,11 @@ public:
   void start();
   void stop();
   Bytes read_iq();
-  /// Antrasis I/Q srautas (USB endpoint 0x86); be jo — tuščias rinkinys.
+  /// Antrasis I/Q srautas (USB endpoint 0x86); be jo -- tuscias rinkinys.
   Bytes read_iq_second();
+  /// Treciasis I/Q srautas (USB endpoint 0x87) -- 120k int16 su 3 EP.
+  Bytes read_iq_third();
   bool has_second_iq() const;
+  bool has_third_iq() const;
 };
 } // namespace cmx
